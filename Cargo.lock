@@ -10,7 +10,7 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "alchemy"
-version = "0.1.5"
+version = "0.1.6"
 dependencies = [
  "fe2o3-crust",
  "fe2o3-glow",
@@ -125,7 +125,7 @@ dependencies = [
 
 [[package]]
 name = "fe2o3-crust"
-version = "0.1.76"
+version = "0.1.78"
 dependencies = [
  "crossterm",
  "libc",
