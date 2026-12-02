@@ -160,7 +160,11 @@ fn main() {
     if args.iter().any(|a| a == "-h" || a == "--help") {
         println!("alchemy — a chemistry bench in the terminal (Fe2O3 suite)");
         println!();
-        println!("Usage: alchemy");
+        println!("Usage: alchemy [--find EXPERIMENT]   (open on an experiment, as x does)");
+        println!("       alchemy --png FILE [--find EXPERIMENT] [--size 120x50]");
+        println!();
+        println!("  EXPERIMENT  its name or a reagent: \"iodine clock\", \"flame test\", \"silver chloride\"");
+        println!("  --png       write the bench at the end of the experiment to a PNG and exit");
         println!();
         println!("Four glasses, a shelf of reagents and a burner. Pour things together and");
         println!("watch the colour, the precipitate, the bubbles, the heat and the pH. Ten");
@@ -172,11 +176,20 @@ fn main() {
         println!("alchemy {}", env!("CARGO_PKG_VERSION"));
         return;
     }
+    if let Some(i) = args.iter().position(|a| a == "--png") {
+        std::process::exit(png(&args, args.get(i + 1)));
+    }
 
+    let mut app = App::new();
+    if let Some(q) = flag(&args, "--find") {
+        match lessons::find(q) {
+            Some(n) => app.mode = n,
+            None => app.note = Some(format!("No experiment called {}", q.trim())),
+        }
+    }
     Crust::init();
     Crust::set_app_identity("Alchemy");
     Crust::clear_screen();
-    let mut app = App::new();
     app.render();
     loop {
         let key = if app.working() { Input::getchr_ms(TICK_MS) } else { Input::getchr(None) };
@@ -706,24 +719,48 @@ impl App {
         let mut c = glow::Canvas::sized((SLOT * GLASSES) as u16, rows as u16, cell);
         c.see_through();
         let (cw, ch) = (c.cell_w(), c.cell_h());
-        let mouth = (top + VAP - first) as f64 * ch;
+        self.paint(&mut c, 0.0, (top + VAP - first) as f64 * ch, (cw, ch, 1.0));
+        c
+    }
+
+    /// The bench filling `cols` × `rows` cells of 10 × 20 pixels, on
+    /// black, for `--png`: the same picture as big as fits, centred.
+    fn poster(&self, cols: u16, rows: u16) -> glow::Canvas {
+        let mut c = glow::Canvas::with_cell(cols, rows, (10, 20));
+        // The picture's own size in those cells: the flame-test row, the
+        // vapour, the glasses and the burner row.
+        let (w, h) = ((SLOT * GLASSES) as f64 * 10.0, (VAP + GH + 2) as f64 * 20.0);
+        let k = (c.w as f64 / w).min(c.h as f64 / h) * 0.94;
+        let (x0, y0) = ((c.w as f64 - w * k) / 2.0, (c.h as f64 - h * k) / 2.0);
+        self.paint(&mut c, x0, y0 + (VAP + 1) as f64 * 20.0 * k, (10.0 * k, 20.0 * k, k));
+        c
+    }
+
+    /// The glasses with the first one's place starting at `x0` and the
+    /// mouths at `mouth`, then the flame test over the picked one. `size`
+    /// is a cell's width and height and how many pixels make one of the
+    /// picture's own pixels.
+    fn paint(&self, c: &mut glow::Canvas, x0: f64, mouth: f64, size: (f64, f64, f64)) {
+        let (cw, ch, _) = size;
         for (i, v) in self.bench.iter().enumerate() {
-            let cx = (i as f64 + 0.5) * SLOT as f64 * cw;
-            self.draw_glass(&mut c, v, i, cx, mouth, cw, ch);
+            let cx = x0 + (i as f64 + 0.5) * SLOT as f64 * cw;
+            self.draw_glass(c, v, i, cx, mouth, size);
         }
         if let Some((rgb, _, _)) = self.flame {
-            let cx = (self.cur as f64 + 0.5) * SLOT as f64 * cw;
-            flame(&mut c, cx, mouth - ch * 0.4, ch * 1.6, cw * 1.4, rgb, self.frame);
+            let cx = x0 + (self.cur as f64 + 0.5) * SLOT as f64 * cw;
+            flame(c, cx, mouth - ch * 0.4, ch * 1.6, cw * 1.4, rgb, self.frame);
         }
-        c
     }
 
     /// One glass at centre `cx` with its mouth at `mouth`: the walls, what
     /// is in it, the bubbles, the vapour over it and the burner under it.
-    fn draw_glass(&self, c: &mut glow::Canvas, v: &Vessel, i: usize, cx: f64, mouth: f64, cw: f64, ch: f64) {
+    fn draw_glass(&self, c: &mut glow::Canvas, v: &Vessel, i: usize, cx: f64, mouth: f64, size: (f64, f64, f64)) {
+        // `u` pixels make one of the picture's own: 1 on the terminal,
+        // more in a larger picture, so walls and bubbles grow with it.
+        let (cw, ch, u) = size;
         let picked = i == self.cur;
         let wall = if picked { (235, 235, 235) } else { (150, 150, 150) };
-        let height = GH as f64 * ch - 2.0;
+        let height = GH as f64 * ch - 2.0 * u;
         let floor = mouth + height;
         // Half the inside width at `t`, 0 at the mouth and 1 at the floor.
         let half = |t: f64| -> f64 {
@@ -747,17 +784,17 @@ impl App {
         };
         let liquid = v.liquid_rgb();
         let level = v.level() * (height - ch);
-        let surface = floor - 2.0 - level;
+        let surface = floor - 2.0 * u - level;
         let grit = v.settled().map(|(rgb, amount)| (rgb, (amount * 0.15).ceil().clamp(1.0, (GH - 1) as f64) * ch * 0.5));
         for y in mouth.floor() as i64..=floor.ceil() as i64 {
             let yf = y as f64 + 0.5;
             let hw = hw_at(yf);
             if hw <= 0.0 || yf < mouth { continue; }
-            let flat_floor = v.glass != Glass::Tube && yf > floor - 2.0;
+            let flat_floor = v.glass != Glass::Tube && yf > floor - 2.0 * u;
             for x in (cx - hw - 1.0).floor() as i64..=(cx + hw + 1.0).ceil() as i64 {
                 let dx = (x as f64 + 0.5 - cx).abs();
                 if dx > hw { continue; }
-                if flat_floor || dx > hw - 2.0 {
+                if flat_floor || dx > hw - 2.0 * u {
                     c.blend(x, y, wall, 1.0);
                     continue;
                 }
@@ -767,16 +804,18 @@ impl App {
                     painted = true;
                 } else {
                     if let Some((rgb, gh)) = grit {
-                        let bump = (self.noise(i, 0, x as usize) % 5) as f64;
-                        if yf > floor - 2.0 - gh - bump {
-                            let k = 0.8 + (self.noise(i, y as usize, x as usize) % 40) as f64 / 100.0;
+                        // The grains are the picture's own pixels, at any size.
+                        let (gx, gy) = ((x as f64 / u) as usize, (y as f64 / u) as usize);
+                        let bump = (self.noise(i, 0, gx) % 5) as f64 * u;
+                        if yf > floor - 2.0 * u - gh - bump {
+                            let k = 0.8 + (self.noise(i, gy, gx) % 40) as f64 / 100.0;
                             c.blend(x, y, scale(rgb, k), 1.0);
                             painted = true;
                         }
                     }
-                    if !painted && level > 0.5 {
+                    if !painted && level > 0.5 * u {
                         // The meniscus climbs the wall a little.
-                        let climb = if hw - dx < 6.0 { (6.0 - (hw - dx)) * 0.5 } else { 0.0 };
+                        let climb = if hw - dx < 6.0 * u { (6.0 * u - (hw - dx)) * 0.5 } else { 0.0 };
                         if yf >= surface - climb {
                             let base = liquid.unwrap_or((198, 222, 236));
                             let depth = ((yf - surface) / (floor - surface).max(1.0)).clamp(0.0, 1.0);
@@ -786,21 +825,23 @@ impl App {
                     }
                 }
                 // A highlight down the left wall of whatever is in the glass.
-                if painted && (x as f64) < cx && dx > hw - 6.0 && dx < hw - 3.0 {
+                if painted && (x as f64) < cx && dx > hw - 6.0 * u && dx < hw - 3.0 * u {
                     c.blend(x, y, (255, 255, 255), 0.22);
                 }
             }
         }
         // Bubbles rising through the liquid.
-        if v.fizz > 1e-3 && level > 4.0 {
+        if v.fizz > 1e-3 && level > 4.0 * u {
             let n = (level / ch * 2.5).ceil() as usize;
             for k in 0..n {
                 let r = self.noise(i, k + 7, 3);
-                let by = floor - 4.0 - ((r >> 8) % 1000) as f64 / 1000.0 * (level - 6.0);
-                let hw = hw_at(by) - 5.0;
-                if hw <= 2.0 { continue; }
+                let by = floor - 4.0 * u - ((r >> 8) % 1000) as f64 / 1000.0 * (level - 6.0 * u);
+                let hw = hw_at(by) - 5.0 * u;
+                if hw <= 2.0 * u { continue; }
                 let bx = cx - hw + (r % 1000) as f64 / 1000.0 * 2.0 * hw;
-                c.ring(bx, by, 2.2, (255, 255, 255), 0.75);
+                for t in 0..(u.round() as usize).max(1) {
+                    c.ring(bx, by, 2.2 * u - t as f64, (255, 255, 255), 0.75);
+                }
             }
         }
         // Vapour over the mouth.
@@ -811,15 +852,15 @@ impl App {
                 for k in 0..5 {
                     let r = self.noise(i, 90 + k, 1);
                     let px = cx - hw + (r % 1000) as f64 / 1000.0 * 2.0 * hw;
-                    let rise = ((r >> 10) % 1000) as f64 / 1000.0 * (reach - 8.0);
-                    puff(c, px, mouth - 6.0 - rise, 5.0 + (k % 3) as f64 * 2.0, rgb, 0.35 * (1.0 - rise / reach));
+                    let rise = ((r >> 10) % 1000) as f64 / 1000.0 * (reach - 8.0 * u);
+                    puff(c, px, mouth - 6.0 * u - rise, (5.0 + (k % 3) as f64 * 2.0) * u, rgb, 0.35 * (1.0 - rise / reach));
                 }
             }
         }
         // The burner under the glass.
         if v.burner {
             let rgb = if v.temp > 60.0 { (255, 170, 40) } else { (120, 160, 240) };
-            flame(c, cx, floor + ch - 1.0, ch * 1.15, cw * 1.6, rgb, self.frame + i as u64 * 3);
+            flame(c, cx, floor + ch - u, ch * 1.15, cw * 1.6, rgb, self.frame + i as u64 * 3);
         }
     }
 
@@ -953,6 +994,41 @@ fn flame(c: &mut glow::Canvas, cx: f64, base: f64, height: f64, half_w: f64, rgb
     }
 }
 
+/// The word after `name` on the command line.
+fn flag<'a>(args: &'a [String], name: &str) -> Option<&'a String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1))
+}
+
+/// `--png FILE`: the bench at the end of the experiment `--find` names,
+/// the way its hint says to do it, in the first glass, written to a file
+/// with no terminal. Exits 2 when `--find` finds nothing, rather than
+/// writing a picture of the wrong one.
+fn png(args: &[String], out: Option<&String>) -> i32 {
+    let Some(out) = out else { eprintln!("--png needs a file name"); return 2 };
+    let mut app = App::new();
+    app.mode = 0;
+    if let Some(q) = flag(args, "--find") {
+        let Some(n) = lessons::find(q) else { eprintln!("no experiment called {}", q.trim()); return 2 };
+        let lesson = &LESSONS[n - 1];
+        app.mode = n;
+        app.bench[0] = lesson.staged();
+        if lesson.flames() { app.flame_test(); }
+    }
+    let (cols, rows) = flag(args, "--size").and_then(|s| {
+        let (a, b) = s.split_once('x')?;
+        Some((a.parse().ok()?, b.parse().ok()?))
+    }).unwrap_or((120u16, 50u16));
+    let c = app.poster(cols, rows);
+    let title = if app.mode == 0 { "Free play" } else { LESSONS[app.mode - 1].title };
+    eprintln!("{title} ({}x{} px)", c.w, c.h);
+    for line in app.seen(&app.bench[0]) { eprintln!("  {}", crust::strip_ansi(&line)); }
+    if let Some((_, what, _)) = app.flame { eprintln!("  flame: {what}"); }
+    match std::fs::write(out, c.png()) {
+        Ok(()) => 0,
+        Err(e) => { eprintln!("{out}: {e}"); 1 }
+    }
+}
+
 fn dir() -> PathBuf {
     let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
     PathBuf::from(home).join(".alchemy")
@@ -1062,6 +1138,18 @@ mod tests {
         // Glass 2's burner flame sits in the bottom row of its slot.
         let lit = (0..320usize).flat_map(|y| (150..300usize).map(move |x| (x, y))).filter(|&(x, y)| y > 300 && at(x, y).3 > 60).count();
         assert!(lit > 20, "only {lit} flame pixels");
+    }
+
+    #[test]
+    fn the_png_shows_the_experiment_where_it_ends() {
+        let mut app = App::new();
+        app.bench[0] = LESSONS[7].staged();
+        let c = app.poster(160, 45);
+        assert_eq!((c.w, c.h), (1600, 900));
+        // Low in the first glass, the iodine clock has gone blue black.
+        let o = (760 * c.w + 236) * 4;
+        let (r, g, b, a) = (c.rgba[o], c.rgba[o + 1], c.rgba[o + 2], c.rgba[o + 3]);
+        assert!(a == 255 && b > 60 && b > r * 2 && b > g * 2, "liquid pixel {r} {g} {b} {a}");
     }
 
     #[test]

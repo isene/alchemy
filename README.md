@@ -71,6 +71,22 @@ Each one ticks itself off when the bench shows what it asked for.
 | `?` | help |
 | `q` | quit |
 
+## Command line
+
+```bash
+alchemy                                  # the bench, on the last experiment
+alchemy --find "iodine clock"            # open on an experiment, as x does
+alchemy --png bench.png --find "flame test" --size 160x45
+alchemy --help
+```
+
+`--find` matches an experiment's name, then the names of what goes into
+it, then its goal and hint: `"silver chloride"` finds *Find the chloride*.
+`--png FILE` writes the bench at the end of that experiment to a PNG and
+exits, with no terminal: the experiment done the way its hint says, in
+the first glass. `--size` is in character cells of 10 × 20 pixels, 120x50
+unless told; 160x45 gives 1600 × 900.
+
 ## How it works
 
 A glass holds an amount of each substance in millimoles. Every reaction
